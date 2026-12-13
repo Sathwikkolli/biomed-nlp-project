@@ -1,0 +1,3 @@
+system,documents,faithfulness_mean,main_finding_mean,readability_mean,docs_with_unsupported_claim,docs_with_omission
+DistilBART,12,4.58,0.25,3.67,2,12
+TextRank,12,5.0,1.17,3.0,0,10
