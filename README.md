@@ -6,11 +6,10 @@ Individual final project for a graduate NLP course.
 
 | Item | Location |
 |------|----------|
-| Final written report | `report/Final_Report.docx` (also `report/Final_Report.pdf`) |
-| Presentation slides | `presentation/Final_Presentation.pptx` (also `.pdf`) |
-| Presentation script / speaker notes | `presentation/Presentation_Script.md` |
-| Recorded presentation | `presentation/Final_Presentation.mp4` |
-| Source code | `src/` |
+| Final written report | `report/SathwikKolli_BiomedNLP_Final_Report_12-14-2026.docx` (also `.pdf`) |
+| Presentation slides | `presentation/SathwikKolli_BiomedNLP_Presentation_Slides_12-14-2026.pptx` (also `.pdf`) |
+| Recorded presentation | `SathwikKolli_BiomedNLP_Final_Presentation_12-14-2026.mp4` (submitted on Canvas, not stored in the repository) |
+| Source code | `src/` (all files also combined in `SathwikKolli_BiomedNLP_Final_Code_12-14-2026.txt`) |
 | Data and access links | `data/`, the Datasets section below |
 | Results, tables, figures, error analysis | `results/` |
 | Environment and dependencies | `requirements.txt`, `environment_freeze.txt`, `setup_env.sh` |
@@ -63,10 +62,8 @@ The pipeline:
 │   ├── abstractive_summarizer.py  # DistilBART
 │   ├── evaluate_summarization.py  # ROUGE + significance
 │   ├── entity_consistency.py      # entity preservation, factual checks
+│   ├── summary_source_analysis.py # which input section each summary draws from
 │   └── manual_eval.py             # blind manual evaluation
-├── jobs/
-│   ├── run_ner.sbatch             # entity extraction experiments
-│   └── run_summarization.sbatch   # summarization experiments
 ├── data/
 │   ├── processed/                 # cleaned JSONL, dictionary, dataset statistics
 │   └── pubmed_pmids.txt           # exact PubMed sample
@@ -76,36 +73,18 @@ The pipeline:
 │   ├── figures/                   # charts
 │   └── manual_eval/               # evaluation packet, completed sheet, blind key
 ├── report/                        # final report (Word + PDF)
-├── presentation/                  # slides, speaker script, recorded MP4
+├── presentation/                  # slides (PowerPoint + PDF)
+├── SathwikKolli_BiomedNLP_Final_Code_12-14-2026.txt  # all source code in one file
 ├── requirements.txt
 ├── environment_freeze.txt         # exact package versions used
-└── setup_env.sh
+└── setup_env.sh                   # optional conda setup (Linux/macOS)
 ```
 
-## How to run (UMich Great Lakes)
+## How to run
 
-```bash
-# 1. One-time setup on a login node: conda env "biomednlp" (Python 3.11)
-bash setup_env.sh
-eval "$(conda shell.bash hook)" && conda activate biomednlp
+Option A (conda, Linux/macOS): `bash setup_env.sh` creates and checks a conda environment named `biomednlp`; activate it with `conda activate biomednlp`, then run the pipeline commands below from `python src/download_data.py` on.
 
-# 2. Downloads on a login node (need internet)
-python src/download_data.py                          # datasets
-python src/abstractive_summarizer.py --download-only # DistilBART weights
-
-# 3. Experiments (account hafiz1, partition standard)
-sbatch jobs/run_ner.sbatch            # ~1 min
-sbatch jobs/run_summarization.sbatch  # ~10 min on CPU
-squeue -u $USER
-
-# 4. Manual evaluation: read results/manual_eval/manual_eval_packet.md,
-#    fill results/manual_eval/manual_eval_sheet.csv, then
-python src/manual_eval.py analyze
-```
-
-## How to run on any machine (no cluster)
-
-Requires Python 3.11 (spaCy 3.7 does not support 3.13+) and internet for the downloads. Run from the project root:
+Option B (venv, any OS): requires Python 3.11 (spaCy 3.7 does not support 3.13+) and internet for the downloads. Run from the project root:
 
 ```bash
 python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate

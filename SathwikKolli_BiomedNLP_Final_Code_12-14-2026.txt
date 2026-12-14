@@ -1,0 +1,2045 @@
+# SathwikKolli_BiomedNLP_Final_Code_12-14-2026.txt
+# Biomedical Text Summarization and Medical Entity Extraction Using Pretrained NLP Models
+# Author: Sathwik Kolli - CIS 511 Fall 2026, individual final project
+#
+# All Python source files from src/, concatenated in pipeline order.
+# The runnable files are in src/; see README.md for the commands and run order.
+# Files in this listing:
+#   src/config.py
+#   src/utils.py
+#   src/download_data.py
+#   src/preprocess.py
+#   src/dictionary_ner.py
+#   src/pretrained_ner.py
+#   src/evaluate_ner.py
+#   src/textrank_summarizer.py
+#   src/abstractive_summarizer.py
+#   src/evaluate_summarization.py
+#   src/entity_consistency.py
+#   src/summary_source_analysis.py
+#   src/manual_eval.py
+
+
+# ============================================================================
+# FILE: src/config.py
+# ============================================================================
+
+"""
+config.py
+---------
+Central configuration for the Biomedical Text Summarization and Medical Entity
+Extraction project. Every script imports its paths and experiment settings from
+here so that the whole pipeline is reproducible from a single place.
+"""
+
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Directory layout
+# ---------------------------------------------------------------------------
+# PROJECT_ROOT is the repository root (the parent of the src/ directory).
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+DATA_DIR = PROJECT_ROOT / "data"
+RAW_DIR = DATA_DIR / "raw"              # untouched downloads (not committed to git)
+PROCESSED_DIR = DATA_DIR / "processed"  # cleaned, sampled data used by experiments
+
+RESULTS_DIR = PROJECT_ROOT / "results"
+PRED_DIR = RESULTS_DIR / "predictions"  # system outputs (JSONL)
+TABLE_DIR = RESULTS_DIR / "tables"      # CSV / Markdown evaluation tables
+FIG_DIR = RESULTS_DIR / "figures"       # PNG charts
+
+for _d in (RAW_DIR, PROCESSED_DIR, PRED_DIR, TABLE_DIR, FIG_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+# ---------------------------------------------------------------------------
+# Reproducibility
+# ---------------------------------------------------------------------------
+RANDOM_SEED = 42
+
+# ---------------------------------------------------------------------------
+# BC5CDR (entity extraction) settings
+# ---------------------------------------------------------------------------
+# The BioCreative V CDR corpus is distributed as a zip containing PubTator
+# files for the Training, Development and Test splits (500 abstracts each).
+# We try several public mirrors in order; the first that works is used.
+BC5CDR_URLS = [
+    "https://github.com/JHnlp/BioCreative-V-CDR-Corpus/raw/master/CDR_Data.zip",
+    "https://ftp.ncbi.nlm.nih.gov/pub/lu/BC5CDR/CDR_Data.zip",
+]
+BC5CDR_ZIP = RAW_DIR / "CDR_Data.zip"
+BC5CDR_EXTRACT_DIR = RAW_DIR / "bc5cdr"
+
+# Number of TEST abstracts sampled for evaluation (assignment: 50-100).
+# The test split is used because the SciSpaCy BC5CDR model was trained on the
+# training split; evaluating on training documents would inflate its scores.
+N_NER_DOCS = 100
+
+# Entity types annotated in BC5CDR. We normalise every label to upper case.
+ENTITY_TYPES = ("CHEMICAL", "DISEASE")
+
+# Processed files
+BC5CDR_TRAIN_JSONL = PROCESSED_DIR / "bc5cdr_train_dev.jsonl"   # dictionary source
+BC5CDR_EVAL_JSONL = PROCESSED_DIR / "bc5cdr_test_sample.jsonl"  # evaluation sample
+DICTIONARY_TSV = PROCESSED_DIR / "medical_dictionary.tsv"
+
+# ---------------------------------------------------------------------------
+# Dictionary baseline settings
+# ---------------------------------------------------------------------------
+DICT_MIN_CHARS = 3        # ignore very short dictionary entries (e.g. "a", "Ca")
+DICT_MIN_TYPE_RATIO = 0.6 # drop strings whose majority type is too ambiguous
+
+# ---------------------------------------------------------------------------
+# Pretrained NER model (SciSpaCy)
+# ---------------------------------------------------------------------------
+SCISPACY_MODEL = "en_ner_bc5cdr_md"
+SCISPACY_MODEL_URL = (
+    "https://s3-us-west-2.amazonaws.com/ai2-s2-scispacy/releases/v0.5.4/"
+    "en_ner_bc5cdr_md-0.5.4.tar.gz"
+)
+
+# ---------------------------------------------------------------------------
+# PubMed structured abstracts (summarization) settings
+# ---------------------------------------------------------------------------
+EUTILS_BASE = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
+# A topic-diverse query restricted to randomized controlled trials, which
+# almost always have structured abstracts (BACKGROUND/METHODS/RESULTS/CONCLUSIONS).
+PUBMED_QUERY = (
+    '("randomized controlled trial"[Publication Type]) AND english[Language] '
+    'AND ("2019/01/01"[Date - Publication] : "2024/12/31"[Date - Publication]) '
+    'AND (diabetes OR hypertension OR cancer OR asthma OR depression OR stroke)'
+)
+PUBMED_SEARCH_MAX = 400      # candidates fetched before filtering
+N_SUMM_DOCS = 50             # assignment: 30-50 structured abstracts
+PUBMED_RAW_DIR = RAW_DIR / "pubmed_xml"           # efetch XML batches
+PUBMED_PMIDS_TXT = DATA_DIR / "pubmed_pmids.txt"   # committed, for reproducibility
+PUBMED_RAW_DIR.mkdir(parents=True, exist_ok=True)
+PUBMED_JSONL = PROCESSED_DIR / "pubmed_structured_sample.jsonl"
+
+# Abstract length bounds (in words, excluding the conclusion) used for filtering
+PUBMED_MIN_WORDS = 150
+PUBMED_MAX_WORDS = 450
+
+# ---------------------------------------------------------------------------
+# Summarization settings (Dec 10-12)
+# ---------------------------------------------------------------------------
+# Extractive (TextRank): add top-ranked sentences until this many words are
+# selected. 60 words is close to the average reference length (~43 words) plus
+# a margin, and similar to the abstractive output length, so ROUGE is compared
+# at comparable summary lengths.
+TEXTRANK_WORD_BUDGET = 60
+TEXTRANK_DAMPING = 0.85          # PageRank damping factor
+TEXTRANK_MIN_SIM = 0.05          # drop graph edges with cosine similarity below this
+
+# Abstractive model: DistilBART fine-tuned on CNN/DailyMail (used as-is, no fine-tuning)
+ABSTRACTIVE_MODEL = "sshleifer/distilbart-cnn-12-6"
+ABS_MIN_TOKENS = 30
+ABS_MAX_TOKENS = 96
+ABS_NUM_BEAMS = 4
+ABS_BATCH_SIZE = 4
+
+SUMMARY_SYSTEMS = {"TextRank": "summaries_textrank.jsonl",
+                   "DistilBART": "summaries_distilbart.jsonl"}
+
+# Manual evaluation
+N_MANUAL_EVAL = 12               # assignment: at least 10 documents
+MANUAL_EVAL_CSV = RESULTS_DIR / "manual_eval" / "manual_eval_sheet.csv"
+MANUAL_EVAL_PACKET = RESULTS_DIR / "manual_eval" / "manual_eval_packet.md"
+MANUAL_EVAL_CSV.parent.mkdir(parents=True, exist_ok=True)
+
+
+# ============================================================================
+# FILE: src/utils.py
+# ============================================================================
+
+"""
+utils.py
+--------
+Small helper functions shared by several scripts (JSONL I/O, tokenisation).
+"""
+
+import json
+import re
+from pathlib import Path
+from typing import Iterable, List, Tuple
+
+# A simple, deterministic tokenizer: words (letters/digits/underscore) or single
+# punctuation characters. Used by the dictionary baseline so that dictionary
+# entries and documents are split in exactly the same way.
+TOKEN_RE = re.compile(r"\w+|[^\w\s]", re.UNICODE)
+
+
+def tokenize_with_offsets(text: str) -> List[Tuple[str, int, int]]:
+    """Return a list of (token, start_char, end_char) for `text`."""
+    return [(m.group(), m.start(), m.end()) for m in TOKEN_RE.finditer(text)]
+
+
+def normalize_token(tok: str) -> str:
+    """Lower-case normalisation applied to tokens before dictionary lookup."""
+    return tok.lower()
+
+
+def write_jsonl(records: Iterable[dict], path: Path) -> int:
+    """Write an iterable of dicts as JSON Lines. Returns number of records."""
+    n = 0
+    with open(path, "w", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            n += 1
+    return n
+
+
+def read_jsonl(path: Path) -> List[dict]:
+    """Read a JSON Lines file into a list of dicts."""
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+# ============================================================================
+# FILE: src/download_data.py
+# ============================================================================
+
+"""
+download_data.py
+----------------
+Step 1 of the pipeline (Dec 7): obtain both datasets.
+
+1. BC5CDR (BioCreative V Chemical-Disease Relation corpus)
+   - 1,500 PubMed abstracts (500 train / 500 dev / 500 test) annotated with
+     Chemical and Disease mentions, distributed in PubTator format.
+   - Used for the entity extraction experiments.
+
+2. Structured PubMed abstracts
+   - Retrieved with the NCBI E-utilities API (esearch + efetch).
+   - Randomized controlled trials with labelled sections
+     (BACKGROUND / METHODS / RESULTS / CONCLUSIONS).
+   - Used for the summarization experiments (CONCLUSIONS = reference summary).
+
+Usage:
+    python src/download_data.py            # download both
+    python src/download_data.py --only bc5cdr
+    python src/download_data.py --only pubmed
+"""
+
+import argparse
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+import requests
+
+import config
+
+# NCBI asks automated clients to identify the tool. No personal data is sent.
+NCBI_TOOL = "biomed_nlp_course_project"
+HEADERS = {"User-Agent": "biomed-nlp-course-project/1.0"}
+
+
+# ---------------------------------------------------------------------------
+# BC5CDR
+# ---------------------------------------------------------------------------
+def download_bc5cdr() -> None:
+    """Download and extract the BC5CDR corpus (skips if already present)."""
+    if not config.BC5CDR_ZIP.exists():
+        last_err = None
+        for url in config.BC5CDR_URLS:
+            try:
+                print(f"[BC5CDR] Downloading from {url}")
+                r = requests.get(url, headers=HEADERS, timeout=120)
+                r.raise_for_status()
+                # A valid zip starts with the bytes "PK"; guards against HTML error pages.
+                if not r.content.startswith(b"PK"):
+                    raise ValueError("response is not a zip file")
+                config.BC5CDR_ZIP.write_bytes(r.content)
+                print(f"[BC5CDR] Saved {len(r.content) / 1e6:.1f} MB -> {config.BC5CDR_ZIP}")
+                break
+            except Exception as e:  # try the next mirror
+                last_err = e
+                print(f"[BC5CDR]   failed: {e}")
+        else:
+            sys.exit(
+                f"[BC5CDR] All mirrors failed ({last_err}). Download CDR_Data.zip "
+                f"manually and place it at {config.BC5CDR_ZIP}"
+            )
+
+    # Extract the archive
+    with zipfile.ZipFile(config.BC5CDR_ZIP) as zf:
+        zf.extractall(config.BC5CDR_EXTRACT_DIR)
+
+    # Report which PubTator files were found (layout differs between mirrors,
+    # so preprocessing searches for them recursively).
+    found = sorted(config.BC5CDR_EXTRACT_DIR.rglob("*PubTator*.txt"))
+    print("[BC5CDR] PubTator files found:")
+    for p in found:
+        print("   ", p.relative_to(config.PROJECT_ROOT))
+    if not found:
+        sys.exit("[BC5CDR] No PubTator files found inside the zip.")
+
+
+# ---------------------------------------------------------------------------
+# PubMed structured abstracts
+# ---------------------------------------------------------------------------
+def esearch(query: str, retmax: int) -> list:
+    """Return a list of PMIDs matching `query` (sorted by relevance)."""
+    params = {
+        "db": "pubmed",
+        "term": query,
+        "retmax": retmax,
+        "retmode": "json",
+        "tool": NCBI_TOOL,
+    }
+    r = requests.get(f"{config.EUTILS_BASE}/esearch.fcgi", params=params,
+                     headers=HEADERS, timeout=60)
+    r.raise_for_status()
+    return r.json()["esearchresult"]["idlist"]
+
+
+def efetch_xml(pmids: list, batch_size: int = 200) -> list:
+    """Fetch PubMed XML records for `pmids` in batches; returns saved file paths."""
+    paths = []
+    for i in range(0, len(pmids), batch_size):
+        batch = pmids[i:i + batch_size]
+        data = {
+            "db": "pubmed",
+            "id": ",".join(batch),
+            "retmode": "xml",
+            "rettype": "abstract",
+            "tool": NCBI_TOOL,
+        }
+        # POST is used because a long list of IDs can exceed URL length limits.
+        r = requests.post(f"{config.EUTILS_BASE}/efetch.fcgi", data=data,
+                          headers=HEADERS, timeout=120)
+        r.raise_for_status()
+        out = config.PUBMED_RAW_DIR / f"pubmed_batch_{i // batch_size:02d}.xml"
+        out.write_bytes(r.content)
+        paths.append(out)
+        print(f"[PubMed] Saved {len(batch)} records -> {out.name}")
+        time.sleep(0.5)  # stay well under NCBI's 3 requests/second limit
+    return paths
+
+
+def download_pubmed() -> None:
+    """Download candidate structured abstracts from PubMed.
+
+    If data/pubmed_pmids.txt already exists (created by preprocess.py after the
+    first run), exactly those PMIDs are re-fetched so the sample is identical
+    every time. Otherwise a fresh search is run and preprocessing selects the
+    final sample.
+    """
+    for old in config.PUBMED_RAW_DIR.glob("*.xml"):
+        old.unlink()
+
+    if config.PUBMED_PMIDS_TXT.exists():
+        pmids = config.PUBMED_PMIDS_TXT.read_text().split()
+        print(f"[PubMed] Re-fetching the {len(pmids)} PMIDs listed in "
+              f"{config.PUBMED_PMIDS_TXT.name} (reproducible sample)")
+    else:
+        print(f"[PubMed] Searching: {config.PUBMED_QUERY}")
+        pmids = esearch(config.PUBMED_QUERY, config.PUBMED_SEARCH_MAX)
+        print(f"[PubMed] {len(pmids)} candidate PMIDs")
+    efetch_xml(pmids)
+
+
+def main() -> None:
+    """Download the datasets chosen on the command line."""
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--only", choices=["bc5cdr", "pubmed"], default=None)
+    args = ap.parse_args()
+
+    if args.only in (None, "bc5cdr"):
+        download_bc5cdr()
+    if args.only in (None, "pubmed"):
+        download_pubmed()
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/preprocess.py
+# ============================================================================
+
+"""
+preprocess.py
+-------------
+Step 2 of the pipeline (Dec 8): turn the raw downloads into clean, sampled
+JSONL files that every later experiment reads.
+
+BC5CDR
+  * Parse the PubTator files (title line, abstract line, one line per mention).
+  * Document text = title + " " + abstract  (this is how PubTator offsets work).
+  * Validate every annotation: text[start:end] must equal the annotated mention.
+    Mismatches are dropped and counted.
+  * Normalise labels to upper case (CHEMICAL / DISEASE); de-duplicate spans.
+  * Training + Development splits -> source for the dictionary baseline.
+  * A seeded random sample of N_NER_DOCS Test abstracts -> evaluation set.
+  * NOTE: document text is NOT lower-cased or otherwise altered, because the
+    gold entity offsets refer to the original characters. Case-folding is done
+    inside the dictionary matcher instead.
+
+PubMed
+  * Parse efetch XML; keep abstracts with >= 3 labelled sections and a
+    CONCLUSION(S) section.
+  * Model input  = every section before the conclusion (conclusion excluded,
+    as required by the assignment). Sections after it (e.g. trial
+    registration) are also excluded.
+  * Reference    = the conclusion section text.
+  * Clean text: Unicode NFKC normalisation and whitespace collapsing.
+  * Filter by input length, then sample N_SUMM_DOCS documents with a fixed seed.
+
+Usage:
+    python src/preprocess.py
+"""
+
+import json
+import random
+import re
+import sys
+import unicodedata
+import xml.etree.ElementTree as ET
+from collections import Counter
+from pathlib import Path
+
+import config
+from utils import write_jsonl
+
+
+# ===========================================================================
+# BC5CDR
+# ===========================================================================
+def find_split_file(keyword: str) -> Path:
+    """Locate the PubTator file for a split (Training / Development / Test)."""
+    candidates = [
+        p for p in config.BC5CDR_EXTRACT_DIR.rglob("*PubTator*.txt")
+        if keyword.lower() in p.name.lower() and "__MACOSX" not in p.parts
+    ]
+    if not candidates:
+        sys.exit(f"Could not find the BC5CDR {keyword} PubTator file. "
+                 f"Run `python src/download_data.py --only bc5cdr` first.")
+    return sorted(candidates)[0]
+
+
+def parse_pubtator(path: Path):
+    """Parse a PubTator file into a list of document dicts.
+
+    Returns (docs, n_offset_mismatches).
+    """
+    docs, current = [], None
+    n_mismatch = 0
+
+    def finish(doc):
+        # Build the full text and validate/clean the annotations.
+        """Build the document text and keep valid, unique entities."""
+        nonlocal n_mismatch
+        text = doc["title"] + " " + doc["abstract"]
+        seen, ents = set(), []
+        for e in doc.pop("_raw_ents"):
+            if text[e["start"]:e["end"]] != e["text"]:
+                n_mismatch += 1
+                continue
+            key = (e["start"], e["end"], e["type"])
+            if key in seen:
+                continue
+            seen.add(key)
+            ents.append(e)
+        doc["text"] = text
+        doc["entities"] = sorted(ents, key=lambda x: (x["start"], x["end"]))
+        docs.append(doc)
+
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.rstrip("\n")
+            if not line.strip():
+                # Blank line = end of document
+                if current:
+                    finish(current)
+                    current = None
+                continue
+
+            # Title / abstract lines look like:  PMID|t|text   or   PMID|a|text
+            parts = line.split("|", 2)
+            if len(parts) == 3 and parts[1] in ("t", "a") and parts[0].isdigit():
+                pmid, kind, content = parts
+                if current is None:
+                    current = {"pmid": pmid, "title": "", "abstract": "", "_raw_ents": []}
+                if kind == "t":
+                    current["title"] = content
+                else:
+                    current["abstract"] = content
+                continue
+
+            # Annotation lines are tab-separated:
+            #   PMID  start  end  mention  type  MeSH-ID  [extra columns]
+            # Relation lines are:  PMID  CID  chemical-ID  disease-ID  (skipped)
+            cols = line.split("\t")
+            if len(cols) >= 6 and cols[1].isdigit():
+                current["_raw_ents"].append({
+                    "start": int(cols[1]),
+                    "end": int(cols[2]),
+                    "text": cols[3],
+                    "type": cols[4].upper(),
+                    "mesh_id": cols[5],
+                })
+    if current:
+        finish(current)
+    return docs, n_mismatch
+
+
+def entity_stats(docs) -> dict:
+    """Corpus statistics used in the dataset section of the report."""
+    type_counts = Counter(e["type"] for d in docs for e in d["entities"])
+    n_words = [len(d["text"].split()) for d in docs]
+    return {
+        "documents": len(docs),
+        "entities_total": sum(type_counts.values()),
+        "entities_by_type": dict(type_counts),
+        "unique_mentions": len({(e["text"].lower(), e["type"]) for d in docs for e in d["entities"]}),
+        "avg_words_per_doc": round(sum(n_words) / max(len(n_words), 1), 1),
+    }
+
+
+def preprocess_bc5cdr() -> dict:
+    """Parse BC5CDR, save Train+Dev and the Test sample."""
+    split_docs, mismatches = {}, {}
+    for split in ("Training", "Development", "Test"):
+        path = find_split_file(split)
+        split_docs[split], mismatches[split] = parse_pubtator(path)
+        print(f"[BC5CDR] {split:<12} {len(split_docs[split]):>4} docs  "
+              f"({mismatches[split]} annotations dropped: offset mismatch)  <- {path.name}")
+
+    # Dictionary source: training + development splits
+    train_dev = split_docs["Training"] + split_docs["Development"]
+    write_jsonl(train_dev, config.BC5CDR_TRAIN_JSONL)
+
+    # Evaluation sample: seeded random subset of the TEST split
+    rng = random.Random(config.RANDOM_SEED)
+    sample = rng.sample(split_docs["Test"], config.N_NER_DOCS)
+    sample.sort(key=lambda d: int(d["pmid"]))
+    write_jsonl(sample, config.BC5CDR_EVAL_JSONL)
+
+    stats = {
+        "train_dev": entity_stats(train_dev),
+        "test_sample": entity_stats(sample),
+        "test_sample_pmids": [d["pmid"] for d in sample],
+        "dropped_offset_mismatches": mismatches,
+    }
+    print(f"[BC5CDR] Train+Dev: {stats['train_dev']}")
+    print(f"[BC5CDR] Test sample: {stats['test_sample']}")
+    return stats
+
+
+# ===========================================================================
+# PubMed
+# ===========================================================================
+def clean_text(s: str) -> str:
+    """Unicode-normalise and collapse whitespace."""
+    s = unicodedata.normalize("NFKC", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def is_conclusion(label: str, category: str) -> bool:
+    """True if a section is the conclusion."""
+    return category.upper() == "CONCLUSIONS" or "CONCLUSION" in label.upper()
+
+
+def parse_pubmed_xml(path: Path):
+    """Yield one dict per article that has a labelled (structured) abstract."""
+    root = ET.parse(path).getroot()
+    for art in root.iter("PubmedArticle"):
+        pmid = art.findtext("MedlineCitation/PMID")
+        title_el = art.find("MedlineCitation/Article/ArticleTitle")
+        title = clean_text("".join(title_el.itertext())) if title_el is not None else ""
+        sections = []
+        for at in art.findall("MedlineCitation/Article/Abstract/AbstractText"):
+            # itertext() keeps text inside inline tags such as <i>, <sup>
+            sections.append({
+                "label": at.get("Label", "") or "",
+                "category": at.get("NlmCategory", "") or "",
+                "text": clean_text("".join(at.itertext())),
+            })
+        yield {"pmid": pmid, "title": title, "sections": sections}
+
+
+def build_summarization_record(art: dict):
+    """Split a structured abstract into (input, reference). Returns None if unusable."""
+    secs = [s for s in art["sections"] if s["text"]]
+    if len(secs) < 3 or not all(s["label"] for s in secs):
+        return None  # not a structured abstract
+    concl_idx = [i for i, s in enumerate(secs) if is_conclusion(s["label"], s["category"])]
+    if not concl_idx:
+        return None
+    ci = concl_idx[0]
+    if ci < 2:
+        return None  # conclusion must follow at least two content sections
+
+    input_sections = secs[:ci]            # everything BEFORE the conclusion
+    reference = secs[ci]["text"]          # the conclusion = reference summary
+    input_text = " ".join(s["text"] for s in input_sections)
+
+    n_in, n_ref = len(input_text.split()), len(reference.split())
+    if not (config.PUBMED_MIN_WORDS <= n_in <= config.PUBMED_MAX_WORDS) or n_ref < 15:
+        return None
+
+    return {
+        "pmid": art["pmid"],
+        "title": art["title"],
+        "input_sections": input_sections,
+        "input_text": input_text,
+        "reference_summary": reference,
+        "excluded_sections": [s["label"] for s in secs[ci:]],
+        "n_input_words": n_in,
+        "n_reference_words": n_ref,
+    }
+
+
+def preprocess_pubmed() -> dict:
+    """Parse PubMed XML and save the summarization sample."""
+    xml_files = sorted(config.PUBMED_RAW_DIR.glob("*.xml"))
+    if not xml_files:
+        sys.exit("No PubMed XML found. Run `python src/download_data.py --only pubmed` first.")
+
+    candidates, n_articles = [], 0
+    for path in xml_files:
+        for art in parse_pubmed_xml(path):
+            n_articles += 1
+            rec = build_summarization_record(art)
+            if rec:
+                candidates.append(rec)
+    candidates.sort(key=lambda r: int(r["pmid"]))
+    print(f"[PubMed] {n_articles} articles parsed, {len(candidates)} usable structured abstracts")
+
+    if len(candidates) < config.N_SUMM_DOCS:
+        print(f"[PubMed] WARNING: only {len(candidates)} usable abstracts "
+              f"(wanted {config.N_SUMM_DOCS}); using all of them.")
+        sample = candidates
+    else:
+        rng = random.Random(config.RANDOM_SEED)
+        sample = sorted(rng.sample(candidates, config.N_SUMM_DOCS), key=lambda r: int(r["pmid"]))
+
+    write_jsonl(sample, config.PUBMED_JSONL)
+    # Save the chosen PMIDs so download_data.py can re-fetch exactly this sample.
+    config.PUBMED_PMIDS_TXT.write_text("\n".join(r["pmid"] for r in sample) + "\n")
+
+    stats = {
+        "articles_parsed": n_articles,
+        "usable_structured": len(candidates),
+        "sampled": len(sample),
+        "avg_input_words": round(sum(r["n_input_words"] for r in sample) / max(len(sample), 1), 1),
+        "avg_reference_words": round(sum(r["n_reference_words"] for r in sample) / max(len(sample), 1), 1),
+        "query": config.PUBMED_QUERY,
+    }
+    print(f"[PubMed] {stats}")
+    return stats
+
+
+def main() -> None:
+    """Preprocess both datasets and save dataset statistics."""
+    stats = {"bc5cdr": preprocess_bc5cdr(), "pubmed": preprocess_pubmed()}
+    out = config.PROCESSED_DIR / "dataset_stats.json"
+    out.write_text(json.dumps(stats, indent=2))
+    print(f"Dataset statistics -> {out.relative_to(config.PROJECT_ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/dictionary_ner.py
+# ============================================================================
+
+"""
+dictionary_ner.py
+-----------------
+Step 3 of the pipeline (Dec 8): dictionary-based baseline for extracting
+CHEMICAL and DISEASE entities.
+
+Method
+  1. Build a lexicon from the gold mentions in the BC5CDR Training and
+     Development splits (never the Test split, so there is no leakage).
+     - Each mention is tokenised and lower-cased -> lookup key.
+     - Each key gets the type it was most often annotated with.
+     - Noise filters: drop entries shorter than DICT_MIN_CHARS characters,
+       purely numeric entries, common English stopwords, and entries whose
+       majority type covers less than DICT_MIN_TYPE_RATIO of occurrences.
+  2. Match the lexicon against each test document with greedy
+     LONGEST-MATCH-FIRST scanning over tokens, so "breast cancer" is preferred
+     over "cancer". Matching is case-insensitive and respects token boundaries
+     (e.g. "pain" will not match inside "painful").
+
+Output
+  data/processed/medical_dictionary.tsv          the lexicon
+  results/predictions/dictionary.jsonl          one line per document
+
+Usage:
+    python src/dictionary_ner.py
+"""
+
+import csv
+from collections import Counter, defaultdict
+from typing import Dict, List, Tuple
+
+import config
+from utils import normalize_token, read_jsonl, tokenize_with_offsets, write_jsonl
+
+# A small stopword list so the baseline does not depend on downloaded resources.
+STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is",
+    "it", "of", "on", "or", "that", "the", "to", "was", "were", "with", "this",
+    "these", "those", "which", "not", "no", "can", "may", "has", "have", "had",
+}
+
+Key = Tuple[str, ...]
+
+
+# ---------------------------------------------------------------------------
+# Lexicon construction
+# ---------------------------------------------------------------------------
+def mention_key(mention: str) -> Key:
+    """Tokenise + lower-case a mention so lookup ignores case and spacing."""
+    return tuple(normalize_token(t) for t, _, _ in tokenize_with_offsets(mention))
+
+
+def build_dictionary(train_docs: List[dict]) -> Dict[Key, dict]:
+    """Return {token-tuple: {"type", "count", "ratio", "surface"}}."""
+    type_counts: Dict[Key, Counter] = defaultdict(Counter)
+    surface: Dict[Key, str] = {}
+    for doc in train_docs:
+        for ent in doc["entities"]:
+            key = mention_key(ent["text"])
+            if key:
+                type_counts[key][ent["type"]] += 1
+                surface.setdefault(key, ent["text"])
+
+    lexicon, dropped = {}, Counter()
+    for key, counts in type_counts.items():
+        joined = " ".join(key)
+        best_type, best_n = counts.most_common(1)[0]
+        total = sum(counts.values())
+        ratio = best_n / total
+        if len(joined.replace(" ", "")) < config.DICT_MIN_CHARS:
+            dropped["too_short"] += 1
+        elif joined.replace(" ", "").isdigit():
+            dropped["numeric"] += 1
+        elif joined in STOPWORDS:
+            dropped["stopword"] += 1
+        elif ratio < config.DICT_MIN_TYPE_RATIO:
+            dropped["ambiguous_type"] += 1
+        else:
+            lexicon[key] = {"type": best_type, "count": total,
+                            "ratio": round(ratio, 3), "surface": surface[key]}
+
+    print(f"[Dictionary] {len(type_counts)} unique mentions -> {len(lexicon)} entries kept; "
+          f"dropped: {dict(dropped)}")
+    print(f"[Dictionary] entries by type: "
+          f"{dict(Counter(v['type'] for v in lexicon.values()))}")
+    return lexicon
+
+
+def save_dictionary(lexicon: Dict[Key, dict]) -> None:
+    """Write the lexicon to a TSV file."""
+    with open(config.DICTIONARY_TSV, "w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f, delimiter="\t")
+        w.writerow(["entry", "type", "train_count", "type_ratio", "example_surface"])
+        for key, v in sorted(lexicon.items(), key=lambda kv: (-kv[1]["count"], kv[0])):
+            w.writerow([" ".join(key), v["type"], v["count"], v["ratio"], v["surface"]])
+
+
+# ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
+class DictionaryNER:
+    """Greedy longest-match dictionary tagger."""
+
+    def __init__(self, lexicon: Dict[Key, dict]):
+        """Store the lexicon and the n-gram lengths to try."""
+        self.lexicon = lexicon
+        # Only try n-gram lengths that actually occur in the lexicon (speed-up).
+        self.lengths = sorted({len(k) for k in lexicon}, reverse=True)
+
+    def __call__(self, text: str) -> List[dict]:
+        """Return the dictionary entities found in `text`."""
+        tokens = tokenize_with_offsets(text)
+        norm = [normalize_token(t) for t, _, _ in tokens]
+        entities, i = [], 0
+        while i < len(tokens):
+            match_len = 0
+            for n in self.lengths:              # longest candidate first
+                if i + n > len(tokens):
+                    continue
+                entry = self.lexicon.get(tuple(norm[i:i + n]))
+                if entry:
+                    start, end = tokens[i][1], tokens[i + n - 1][2]
+                    entities.append({"start": start, "end": end,
+                                     "text": text[start:end], "type": entry["type"]})
+                    match_len = n
+                    break
+            i += match_len if match_len else 1  # skip past a match, else advance one token
+        return entities
+
+
+def main() -> None:
+    """Build the dictionary and tag the test abstracts."""
+    train_docs = read_jsonl(config.BC5CDR_TRAIN_JSONL)
+    eval_docs = read_jsonl(config.BC5CDR_EVAL_JSONL)
+
+    lexicon = build_dictionary(train_docs)
+    save_dictionary(lexicon)
+
+    tagger = DictionaryNER(lexicon)
+    preds = [{"pmid": d["pmid"], "entities": tagger(d["text"])} for d in eval_docs]
+    out = config.PRED_DIR / "dictionary.jsonl"
+    write_jsonl(preds, out)
+    n = sum(len(p["entities"]) for p in preds)
+    print(f"[Dictionary] {n} entities predicted on {len(preds)} test docs -> "
+          f"{out.relative_to(config.PROJECT_ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/pretrained_ner.py
+# ============================================================================
+
+"""
+pretrained_ner.py
+-----------------
+Step 4 of the pipeline (Dec 9): pretrained biomedical NER with SciSpaCy.
+
+Model: en_ner_bc5cdr_md (SciSpaCy v0.5.4), a spaCy NER model trained on the
+BC5CDR corpus that tags CHEMICAL and DISEASE entities. It was trained on the
+BC5CDR training data, so we evaluate it only on the held-out TEST sample.
+
+The model is used as-is (no fine-tuning), as allowed by the assignment.
+
+Output
+  results/predictions/scispacy.jsonl   one line per document, same format as
+                                       the dictionary baseline
+
+Usage:
+    python src/pretrained_ner.py
+"""
+
+import time
+
+import spacy
+
+import config
+from utils import read_jsonl, write_jsonl
+
+
+def load_model():
+    """Load the SciSpaCy BC5CDR model."""
+    try:
+        return spacy.load(config.SCISPACY_MODEL)
+    except OSError:
+        raise SystemExit(
+            f"SciSpaCy model '{config.SCISPACY_MODEL}' is not installed. Run:\n"
+            f"  pip install {config.SCISPACY_MODEL_URL}"
+        )
+
+
+def main() -> None:
+    """Tag the test abstracts with SciSpaCy."""
+    nlp = load_model()
+    print(f"[SciSpaCy] Loaded {config.SCISPACY_MODEL} "
+          f"(pipeline: {nlp.pipe_names}, labels: {nlp.pipe_labels.get('ner')})")
+
+    docs = read_jsonl(config.BC5CDR_EVAL_JSONL)
+    t0 = time.time()
+    preds = []
+    # nlp.pipe processes documents in batches (faster than one-by-one calls).
+    for doc, sp in zip(docs, nlp.pipe((d["text"] for d in docs), batch_size=16)):
+        ents = [{"start": e.start_char, "end": e.end_char, "text": e.text,
+                 "type": e.label_.upper()}
+                for e in sp.ents if e.label_.upper() in config.ENTITY_TYPES]
+        preds.append({"pmid": doc["pmid"], "entities": ents})
+    elapsed = time.time() - t0
+
+    out = config.PRED_DIR / "scispacy.jsonl"
+    write_jsonl(preds, out)
+    n = sum(len(p["entities"]) for p in preds)
+    print(f"[SciSpaCy] {n} entities predicted on {len(preds)} docs in {elapsed:.1f}s -> "
+          f"{out.relative_to(config.PROJECT_ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/evaluate_ner.py
+# ============================================================================
+
+"""
+evaluate_ner.py
+---------------
+Step 5 of the pipeline (Dec 9): entity-level evaluation and preliminary error
+analysis for the dictionary baseline and the SciSpaCy model.
+
+Metrics (computed per entity type and micro-averaged over all types)
+  * STRICT  : a prediction is correct only if start, end AND type all match a
+              gold entity exactly.
+  * LENIENT : a prediction is correct if it OVERLAPS an unmatched gold entity
+              of the same type (one-to-one matching). This shows how many
+              errors are only boundary disagreements.
+  Precision = TP / (TP + FP), Recall = TP / (TP + FN), F1 = harmonic mean.
+
+Error categories (relative to STRICT matching)
+  False positives
+    type_error      : exact gold span exists but with a different type
+    boundary_error  : overlaps a gold entity of the same type, wrong boundaries
+    boundary+type   : overlaps a gold entity of a different type
+    spurious        : overlaps no gold entity at all
+  False negatives
+    partially_found : some prediction overlaps it (boundary/type problem)
+    missed          : no prediction touches it
+
+Outputs
+  results/tables/ner_results.csv / .md        P/R/F1 table
+  results/tables/ner_error_summary.csv        counts per error category
+  results/tables/ner_errors_<system>.csv      every error with context
+  results/tables/ner_top_errors.md            most frequent FP/FN mentions
+  results/figures/ner_f1_comparison.png       bar chart
+
+Usage:
+    python src/evaluate_ner.py
+"""
+
+import csv
+from collections import Counter, defaultdict
+
+import matplotlib
+matplotlib.use("Agg")  # no display on the cluster
+import matplotlib.pyplot as plt
+import pandas as pd
+
+import config
+from utils import read_jsonl
+
+SYSTEMS = {"Dictionary": "dictionary.jsonl", "SciSpaCy": "scispacy.jsonl"}
+TYPES = list(config.ENTITY_TYPES) + ["ALL"]
+
+
+# ---------------------------------------------------------------------------
+# Matching helpers
+# ---------------------------------------------------------------------------
+def overlaps(a: dict, b: dict) -> bool:
+    """True if two spans share at least one character."""
+    return a["start"] < b["end"] and b["start"] < a["end"]
+
+
+def prf(tp: int, fp: int, fn: int):
+    """Return precision, recall and F1 from counts."""
+    p = tp / (tp + fp) if tp + fp else 0.0
+    r = tp / (tp + fn) if tp + fn else 0.0
+    f = 2 * p * r / (p + r) if p + r else 0.0
+    return p, r, f
+
+
+def strict_counts(gold, pred, etype):
+    """TP/FP/FN for exact span + type match, restricted to `etype` (or ALL)."""
+    sel = lambda ents: {(e["start"], e["end"], e["type"]) for e in ents
+                        if etype == "ALL" or e["type"] == etype}
+    g, p = sel(gold), sel(pred)
+    tp = len(g & p)
+    return tp, len(p) - tp, len(g) - tp
+
+
+def lenient_counts(gold, pred, etype):
+    """TP/FP/FN where an overlapping same-type span counts (one-to-one)."""
+    g = [e for e in gold if etype == "ALL" or e["type"] == etype]
+    p = [e for e in pred if etype == "ALL" or e["type"] == etype]
+    used, tp = set(), 0
+    for pe in sorted(p, key=lambda e: e["start"]):
+        for gi, ge in enumerate(g):
+            if gi not in used and ge["type"] == pe["type"] and overlaps(pe, ge):
+                used.add(gi)
+                tp += 1
+                break
+    return tp, len(p) - tp, len(g) - tp
+
+
+# ---------------------------------------------------------------------------
+# Error analysis
+# ---------------------------------------------------------------------------
+def context(text: str, start: int, end: int, width: int = 40) -> str:
+    """Return the mention with surrounding text, mention marked with [[ ]]."""
+    left = text[max(0, start - width):start]
+    right = text[end:end + width]
+    return f"...{left}[[{text[start:end]}]]{right}...".replace("\n", " ")
+
+
+def categorize_errors(doc: dict, pred: list) -> list:
+    """Label each false positive and false negative in a document."""
+    gold = doc["entities"]
+    gold_keys = {(e["start"], e["end"], e["type"]) for e in gold}
+    pred_keys = {(e["start"], e["end"], e["type"]) for e in pred}
+    rows = []
+
+    # False positives
+    for pe in pred:
+        if (pe["start"], pe["end"], pe["type"]) in gold_keys:
+            continue
+        same_span = [g for g in gold if g["start"] == pe["start"] and g["end"] == pe["end"]]
+        ov_same = [g for g in gold if overlaps(pe, g) and g["type"] == pe["type"]]
+        ov_any = [g for g in gold if overlaps(pe, g)]
+        if same_span:
+            cat, g = "type_error", same_span[0]
+        elif ov_same:
+            cat, g = "boundary_error", ov_same[0]
+        elif ov_any:
+            cat, g = "boundary+type", ov_any[0]
+        else:
+            cat, g = "spurious", None
+        rows.append({"pmid": doc["pmid"], "error": "FP", "category": cat,
+                     "pred_text": pe["text"], "pred_type": pe["type"],
+                     "gold_text": g["text"] if g else "", "gold_type": g["type"] if g else "",
+                     "context": context(doc["text"], pe["start"], pe["end"])})
+
+    # False negatives
+    for ge in gold:
+        if (ge["start"], ge["end"], ge["type"]) in pred_keys:
+            continue
+        ov = [p for p in pred if overlaps(p, ge)]
+        rows.append({"pmid": doc["pmid"], "error": "FN",
+                     "category": "partially_found" if ov else "missed",
+                     "pred_text": ov[0]["text"] if ov else "", "pred_type": ov[0]["type"] if ov else "",
+                     "gold_text": ge["text"], "gold_type": ge["type"],
+                     "context": context(doc["text"], ge["start"], ge["end"])})
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+def main() -> None:
+    """Score both NER systems and write tables and figure."""
+    docs = read_jsonl(config.BC5CDR_EVAL_JSONL)
+    n_gold = Counter(e["type"] for d in docs for e in d["entities"])
+    print(f"[Eval] {len(docs)} test documents, gold entities: {dict(n_gold)}")
+
+    result_rows, error_summary, top_err_md = [], [], []
+
+    for system, fname in SYSTEMS.items():
+        path = config.PRED_DIR / fname
+        if not path.exists():
+            print(f"[Eval] Skipping {system}: {path.name} not found")
+            continue
+        preds = {p["pmid"]: p["entities"] for p in read_jsonl(path)}
+
+        # --- scores ----------------------------------------------------------
+        for mode, fn in (("strict", strict_counts), ("lenient", lenient_counts)):
+            for etype in TYPES:
+                tp = fp = fnn = 0
+                for d in docs:
+                    a, b, c = fn(d["entities"], preds.get(d["pmid"], []), etype)
+                    tp, fp, fnn = tp + a, fp + b, fnn + c
+                p, r, f = prf(tp, fp, fnn)
+                result_rows.append({"system": system, "match": mode, "type": etype,
+                                    "tp": tp, "fp": fp, "fn": fnn,
+                                    "precision": round(p, 4), "recall": round(r, 4),
+                                    "f1": round(f, 4)})
+
+        # --- errors ----------------------------------------------------------
+        errors = []
+        for d in docs:
+            errors.extend(categorize_errors(d, preds.get(d["pmid"], [])))
+        err_path = config.TABLE_DIR / f"ner_errors_{system.lower()}.csv"
+        with open(err_path, "w", encoding="utf-8", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=list(errors[0].keys()) if errors else ["pmid"])
+            w.writeheader()
+            w.writerows(errors)
+        cat_counts = Counter((e["error"], e["category"]) for e in errors)
+        for (etype, cat), n in sorted(cat_counts.items()):
+            error_summary.append({"system": system, "error": etype, "category": cat, "count": n})
+
+        # Most frequent missed and spurious mentions (useful for the report)
+        fn_top = Counter(e["gold_text"].lower() for e in errors if e["error"] == "FN").most_common(10)
+        fp_top = Counter(e["pred_text"].lower() for e in errors if e["error"] == "FP").most_common(10)
+        top_err_md.append(f"## {system}\n\n| Most frequent false negatives | n | "
+                          f"Most frequent false positives | n |\n|---|---|---|---|")
+        for i in range(max(len(fn_top), len(fp_top))):
+            a = fn_top[i] if i < len(fn_top) else ("", "")
+            b = fp_top[i] if i < len(fp_top) else ("", "")
+            top_err_md.append(f"| {a[0]} | {a[1]} | {b[0]} | {b[1]} |")
+        top_err_md.append("")
+
+    if not result_rows:
+        raise SystemExit("No predictions found. Run dictionary_ner.py and pretrained_ner.py first.")
+
+    # --- write tables --------------------------------------------------------
+    res = pd.DataFrame(result_rows)
+    res.to_csv(config.TABLE_DIR / "ner_results.csv", index=False)
+    with open(config.TABLE_DIR / "ner_results.md", "w", encoding="utf-8") as f:
+        f.write(f"# NER results on {len(docs)} BC5CDR test abstracts\n\n")
+        f.write(res.to_markdown(index=False))
+        f.write("\n")
+    pd.DataFrame(error_summary).to_csv(config.TABLE_DIR / "ner_error_summary.csv", index=False)
+    (config.TABLE_DIR / "ner_top_errors.md").write_text("\n".join(top_err_md), encoding="utf-8")
+
+    print("\n" + res.to_string(index=False))
+    print("\n" + pd.DataFrame(error_summary).to_string(index=False))
+
+    # --- figure: F1 per type, strict vs lenient ------------------------------
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.2), sharey=True)
+    systems = list(res["system"].unique())
+    width = 0.8 / len(systems)
+    for ax, mode in zip(axes, ("strict", "lenient")):
+        sub = res[res["match"] == mode]
+        for i, system in enumerate(systems):
+            vals = [sub[(sub["system"] == system) & (sub["type"] == t)]["f1"].iloc[0] for t in TYPES]
+            xs = [x + i * width - 0.4 + width / 2 for x in range(len(TYPES))]
+            bars = ax.bar(xs, vals, width, label=system)
+            ax.bar_label(bars, fmt="%.2f", fontsize=8, padding=2)
+        ax.set_xticks(range(len(TYPES)), TYPES)
+        ax.set_title(f"{mode.capitalize()} match")
+        ax.set_ylim(0, 1.05)
+        ax.spines[["top", "right"]].set_visible(False)
+    axes[0].set_ylabel("F1-score")
+    axes[1].legend(frameon=False, loc="lower right")
+    fig.suptitle(f"Entity extraction F1 on {len(docs)} BC5CDR test abstracts")
+    fig.tight_layout()
+    out = config.FIG_DIR / "ner_f1_comparison.png"
+    fig.savefig(out, dpi=200)
+    print(f"\n[Eval] Tables -> {config.TABLE_DIR.relative_to(config.PROJECT_ROOT)}, "
+          f"figure -> {out.relative_to(config.PROJECT_ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/textrank_summarizer.py
+# ============================================================================
+
+"""
+textrank_summarizer.py
+----------------------
+Step 6 of the pipeline (Dec 10): TextRank extractive summarization baseline.
+
+Algorithm (Mihalcea & Tarau, 2004), implemented from scratch:
+  1. Split the model input (all abstract sections EXCEPT the conclusion) into
+     sentences with a deterministic rule-based splitter.
+  2. Represent each sentence as a TF-IDF vector (English stopwords removed,
+     sublinear term frequency). The IDF is computed over the sentences of the
+     same document, so very common words in that abstract are down-weighted.
+  3. Build an undirected weighted graph: nodes = sentences, edge weight =
+     cosine similarity between two sentences (weak edges below
+     TEXTRANK_MIN_SIM are removed).
+  4. Run weighted PageRank on the graph; a sentence is important if it is
+     similar to many other important sentences.
+  5. Pick sentences in descending score order until TEXTRANK_WORD_BUDGET words
+     are selected, then output them in their ORIGINAL order for readability.
+
+Output
+  results/predictions/summaries_textrank.jsonl
+
+Usage:
+    python src/textrank_summarizer.py
+"""
+
+import re
+from typing import List
+
+import networkx as nx
+import numpy as np
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.metrics.pairwise import cosine_similarity
+
+import config
+from utils import read_jsonl, write_jsonl
+
+MIN_SENT_WORDS = 6  # very short fragments (e.g. "Results:") are never selected
+
+
+def split_sentences(text: str) -> List[str]:
+    """Rule-based sentence splitter.
+
+    Splits after '.', '!' or '?' when followed by whitespace and an upper-case
+    letter, a digit or '('. It is deterministic and needs no downloaded model,
+    which keeps the results reproducible. Known limitation (discussed in the
+    error analysis): abbreviations such as "vs." followed by a capitalised word
+    are wrongly treated as sentence ends.
+    """
+    sents = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9(])", text)
+    return [s.strip() for s in sents if s.strip()]
+
+
+def textrank_scores(sentences: List[str]) -> np.ndarray:
+    """Return one PageRank score per sentence."""
+    if len(sentences) == 1:
+        return np.array([1.0])
+    tfidf = TfidfVectorizer(stop_words="english", sublinear_tf=True, lowercase=True)
+    try:
+        X = tfidf.fit_transform(sentences)
+    except ValueError:  # every sentence consisted only of stopwords
+        return np.ones(len(sentences)) / len(sentences)
+
+    sim = cosine_similarity(X)
+    np.fill_diagonal(sim, 0.0)            # no self-loops
+    sim[sim < config.TEXTRANK_MIN_SIM] = 0.0
+
+    graph = nx.from_numpy_array(sim)
+    if graph.number_of_edges() == 0:
+        return np.ones(len(sentences)) / len(sentences)
+    pr = nx.pagerank(graph, alpha=config.TEXTRANK_DAMPING, weight="weight", max_iter=200)
+    return np.array([pr[i] for i in range(len(sentences))])
+
+
+def summarize(text: str, word_budget: int = config.TEXTRANK_WORD_BUDGET) -> dict:
+    """Return a TextRank summary of `text` within the word budget."""
+    sentences = split_sentences(text)
+    scores = textrank_scores(sentences)
+
+    # Rank sentences; ties are broken by earlier position (stable sort on -score)
+    order = sorted(range(len(sentences)), key=lambda i: (-scores[i], i))
+    chosen, n_words = [], 0
+    for i in order:
+        w = len(sentences[i].split())
+        if w < MIN_SENT_WORDS:
+            continue
+        chosen.append(i)
+        n_words += w
+        if n_words >= word_budget:
+            break
+    chosen.sort()  # restore original order
+    summary = " ".join(sentences[i] for i in chosen)
+    return {"summary": summary, "selected_sentences": chosen,
+            "n_source_sentences": len(sentences),
+            "scores": [round(float(s), 5) for s in scores],
+            "n_words": len(summary.split())}
+
+
+def main() -> None:
+    """Summarise every PubMed input with TextRank."""
+    docs = read_jsonl(config.PUBMED_JSONL)
+    out_records = []
+    for d in docs:
+        res = summarize(d["input_text"])
+        out_records.append({"pmid": d["pmid"], **res})
+    out = config.PRED_DIR / config.SUMMARY_SYSTEMS["TextRank"]
+    write_jsonl(out_records, out)
+    avg = np.mean([r["n_words"] for r in out_records])
+    print(f"[TextRank] {len(out_records)} summaries (avg {avg:.1f} words) -> "
+          f"{out.relative_to(config.PROJECT_ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/abstractive_summarizer.py
+# ============================================================================
+
+"""
+abstractive_summarizer.py
+-------------------------
+Step 7 of the pipeline (Dec 10): pretrained abstractive summarization.
+
+Model: sshleifer/distilbart-cnn-12-6 (DistilBART: a distilled BART-large with
+12 encoder / 6 decoder layers, fine-tuned on CNN/DailyMail news). It is used
+as-is, without biomedical fine-tuning, as allowed by the assignment. Because
+it was trained on news, its behaviour on clinical abstracts is itself part of
+what we analyse (domain shift, unsupported claims).
+
+Input: all abstract sections EXCEPT the conclusion (the conclusion is the
+reference summary). Inputs are ~150-450 words, well within BART's 1,024-token
+limit, so no truncation happens in practice (we still truncate defensively).
+
+Decoding: beam search (4 beams), 30-96 output tokens, no repeated trigrams.
+
+Output
+  results/predictions/summaries_distilbart.jsonl
+
+Usage:
+    python src/abstractive_summarizer.py                  # summarise
+    python src/abstractive_summarizer.py --download-only  # cache the model (login node)
+"""
+
+import argparse
+import time
+
+import torch
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+import config
+from utils import read_jsonl, write_jsonl
+
+
+def load(model_name: str):
+    """Load the DistilBART tokenizer and model."""
+    tok = AutoTokenizer.from_pretrained(model_name)
+    model = AutoModelForSeq2SeqLM.from_pretrained(model_name)
+    return tok, model
+
+
+def main() -> None:
+    """Summarise every PubMed input with DistilBART."""
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--download-only", action="store_true",
+                    help="only download the model into the Hugging Face cache")
+    args = ap.parse_args()
+
+    tok, model = load(config.ABSTRACTIVE_MODEL)
+    if args.download_only:
+        print(f"[DistilBART] {config.ABSTRACTIVE_MODEL} cached.")
+        return
+
+    torch.manual_seed(config.RANDOM_SEED)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model.to(device).eval()
+    print(f"[DistilBART] {config.ABSTRACTIVE_MODEL} on {device}")
+
+    docs = read_jsonl(config.PUBMED_JSONL)
+    records, t0 = [], time.time()
+    for i in range(0, len(docs), config.ABS_BATCH_SIZE):
+        batch = docs[i:i + config.ABS_BATCH_SIZE]
+        enc = tok([d["input_text"] for d in batch], return_tensors="pt",
+                  padding=True, truncation=True, max_length=1024).to(device)
+        n_truncated = sum(int(m.sum()) >= 1024 for m in enc["attention_mask"])
+        with torch.no_grad():
+            out = model.generate(
+                **enc,
+                num_beams=config.ABS_NUM_BEAMS,
+                min_length=config.ABS_MIN_TOKENS,
+                max_length=config.ABS_MAX_TOKENS,
+                no_repeat_ngram_size=3,
+                length_penalty=1.0,
+                early_stopping=True,
+            )
+        texts = tok.batch_decode(out, skip_special_tokens=True)
+        for d, s in zip(batch, texts):
+            s = " ".join(s.split())  # tidy whitespace
+            records.append({"pmid": d["pmid"], "summary": s, "n_words": len(s.split())})
+        if n_truncated:
+            print(f"[DistilBART]   warning: {n_truncated} input(s) truncated at 1024 tokens")
+        print(f"[DistilBART]   {len(records)}/{len(docs)} done")
+
+    out_path = config.PRED_DIR / config.SUMMARY_SYSTEMS["DistilBART"]
+    write_jsonl(records, out_path)
+    avg = sum(r["n_words"] for r in records) / len(records)
+    print(f"[DistilBART] {len(records)} summaries (avg {avg:.1f} words) in "
+          f"{time.time() - t0:.0f}s -> {out_path.relative_to(config.PROJECT_ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/evaluate_summarization.py
+# ============================================================================
+
+"""
+evaluate_summarization.py
+-------------------------
+Step 8 of the pipeline (Dec 11): ROUGE evaluation of TextRank vs DistilBART.
+
+Reference summary = the abstract's CONCLUSION section (never shown to the
+systems). For every document and system we compute ROUGE-1, ROUGE-2 and
+ROUGE-L (precision, recall, F1) with Porter stemming (Google `rouge-score`).
+
+Reported statistics
+  * mean F1 with a 95% bootstrap confidence interval (2,000 resamples)
+  * paired Wilcoxon signed-rank test between the two systems (same documents),
+    because per-document ROUGE scores are paired and not normally distributed
+  * summary length, compression ratio (summary words / input words) and the
+    share of summary bigrams that do not occur in the input ("novel bigrams",
+    a measure of how abstractive a system really is)
+
+Outputs
+  results/tables/rouge_per_doc.csv
+  results/tables/rouge_results.csv / .md
+  results/figures/rouge_comparison.png
+  results/figures/rouge_l_distribution.png
+
+Usage:
+    python src/evaluate_summarization.py
+"""
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from rouge_score import rouge_scorer
+from scipy.stats import wilcoxon
+
+import config
+from utils import read_jsonl, tokenize_with_offsets
+
+METRICS = ["rouge1", "rouge2", "rougeL"]
+PRETTY = {"rouge1": "ROUGE-1", "rouge2": "ROUGE-2", "rougeL": "ROUGE-L"}
+
+
+def bootstrap_ci(values, n_boot=2000, seed=config.RANDOM_SEED):
+    """95% percentile bootstrap confidence interval of the mean."""
+    rng = np.random.default_rng(seed)
+    v = np.asarray(values)
+    means = rng.choice(v, size=(n_boot, len(v)), replace=True).mean(axis=1)
+    return np.percentile(means, 2.5), np.percentile(means, 97.5)
+
+
+def novel_bigram_ratio(summary: str, source: str) -> float:
+    """Fraction of summary bigrams (lower-cased word tokens) absent from the source."""
+    tok = lambda s: [t.lower() for t, _, _ in tokenize_with_offsets(s) if t.isalnum()]
+    sb = list(zip(tok(summary), tok(summary)[1:]))
+    src = set(zip(tok(source), tok(source)[1:]))
+    return sum(b not in src for b in sb) / len(sb) if sb else 0.0
+
+
+def main() -> None:
+    """Compute ROUGE, significance tests, tables and figures."""
+    docs = {d["pmid"]: d for d in read_jsonl(config.PUBMED_JSONL)}
+    scorer = rouge_scorer.RougeScorer(METRICS, use_stemmer=True)
+
+    rows = []
+    for system, fname in config.SUMMARY_SYSTEMS.items():
+        path = config.PRED_DIR / fname
+        if not path.exists():
+            raise SystemExit(f"Missing {path}. Run the summarizers first.")
+        for rec in read_jsonl(path):
+            d = docs[rec["pmid"]]
+            # rouge-score signature: score(target=reference, prediction=summary)
+            sc = scorer.score(d["reference_summary"], rec["summary"])
+            row = {"system": system, "pmid": rec["pmid"],
+                   "summary_words": len(rec["summary"].split()),
+                   "compression": len(rec["summary"].split()) / d["n_input_words"],
+                   "novel_bigrams": novel_bigram_ratio(rec["summary"], d["input_text"])}
+            for m in METRICS:
+                row[f"{m}_p"], row[f"{m}_r"], row[f"{m}_f"] = (
+                    sc[m].precision, sc[m].recall, sc[m].fmeasure)
+            rows.append(row)
+
+    per_doc = pd.DataFrame(rows)
+    per_doc.to_csv(config.TABLE_DIR / "rouge_per_doc.csv", index=False)
+
+    # --- aggregate table -----------------------------------------------------
+    systems = list(config.SUMMARY_SYSTEMS)
+    agg = []
+    for system in systems:
+        sub = per_doc[per_doc["system"] == system]
+        row = {"system": system, "n_docs": len(sub)}
+        for m in METRICS:
+            lo, hi = bootstrap_ci(sub[f"{m}_f"])
+            row[f"{PRETTY[m]} P"] = round(sub[f"{m}_p"].mean(), 4)
+            row[f"{PRETTY[m]} R"] = round(sub[f"{m}_r"].mean(), 4)
+            row[f"{PRETTY[m]} F1"] = round(sub[f"{m}_f"].mean(), 4)
+            row[f"{PRETTY[m]} F1 95% CI"] = f"[{lo:.3f}, {hi:.3f}]"
+        row["avg words"] = round(sub["summary_words"].mean(), 1)
+        row["compression"] = round(sub["compression"].mean(), 3)
+        row["novel bigrams"] = round(sub["novel_bigrams"].mean(), 3)
+        agg.append(row)
+    agg = pd.DataFrame(agg)
+    agg.to_csv(config.TABLE_DIR / "rouge_results.csv", index=False)
+
+    # --- paired significance test -------------------------------------------
+    a = per_doc[per_doc["system"] == systems[0]].set_index("pmid")
+    b = per_doc[per_doc["system"] == systems[1]].set_index("pmid").loc[a.index]
+    tests = []
+    for m in METRICS:
+        stat, p = wilcoxon(a[f"{m}_f"], b[f"{m}_f"])
+        tests.append({"metric": PRETTY[m],
+                      f"mean diff ({systems[1]} - {systems[0]})":
+                          round((b[f"{m}_f"] - a[f"{m}_f"]).mean(), 4),
+                      f"{systems[1]} better on (docs)": int((b[f"{m}_f"] > a[f"{m}_f"]).sum()),
+                      "Wilcoxon W": round(float(stat), 1), "p-value": round(float(p), 4)})
+    tests = pd.DataFrame(tests)
+    tests.to_csv(config.TABLE_DIR / "rouge_significance.csv", index=False)
+
+    ref_words = np.mean([d["n_reference_words"] for d in docs.values()])
+    with open(config.TABLE_DIR / "rouge_results.md", "w", encoding="utf-8") as f:
+        f.write(f"# ROUGE results on {len(docs)} structured PubMed abstracts\n\n")
+        f.write(f"Reference = CONCLUSION section (avg {ref_words:.1f} words). "
+                f"F1 values are means over documents.\n\n")
+        short = agg[["system"] + [f"{PRETTY[m]} F1" for m in METRICS]
+                    + [f"{PRETTY[m]} F1 95% CI" for m in METRICS]
+                    + ["avg words", "compression", "novel bigrams"]]
+        f.write(short.to_markdown(index=False))
+        f.write("\n\n## Precision / recall\n\n")
+        f.write(agg[["system"] + [f"{PRETTY[m]} {x}" for m in METRICS for x in ("P", "R")]]
+                .to_markdown(index=False))
+        f.write("\n\n## Paired Wilcoxon signed-rank test\n\n")
+        f.write(tests.to_markdown(index=False))
+        f.write("\n")
+
+    print(agg.to_string(index=False))
+    print("\n" + tests.to_string(index=False))
+
+    # --- figure 1: mean F1 with 95% CI ---------------------------------------
+    fig, ax = plt.subplots(figsize=(7, 4))
+    width = 0.38
+    for i, system in enumerate(systems):
+        sub = per_doc[per_doc["system"] == system]
+        means = [sub[f"{m}_f"].mean() for m in METRICS]
+        cis = [bootstrap_ci(sub[f"{m}_f"]) for m in METRICS]
+        err = [[mu - lo for mu, (lo, hi) in zip(means, cis)],
+               [hi - mu for mu, (lo, hi) in zip(means, cis)]]
+        xs = np.arange(len(METRICS)) + (i - 0.5) * width
+        bars = ax.bar(xs, means, width, yerr=err, capsize=4, label=system)
+        ax.bar_label(bars, fmt="%.3f", fontsize=8, padding=6)
+    ax.set_xticks(range(len(METRICS)), [PRETTY[m] for m in METRICS])
+    ax.set_ylabel("F1 (mean, 95% bootstrap CI)")
+    ax.set_title(f"Summarization ROUGE on {len(docs)} PubMed abstracts")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(frameon=False)
+    fig.tight_layout()
+    fig.savefig(config.FIG_DIR / "rouge_comparison.png", dpi=200)
+
+    # --- figure 2: per-document ROUGE-L distribution ------------------------
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    data = [per_doc[per_doc["system"] == s]["rougeL_f"] for s in systems]
+    ax.boxplot(data, showmeans=True)
+    ax.set_xticks(range(1, len(systems) + 1), systems)
+    for i, d in enumerate(data, start=1):
+        ax.scatter(np.random.default_rng(0).normal(i, 0.04, len(d)), d, s=10, alpha=0.5)
+    ax.set_ylabel("ROUGE-L F1 per document")
+    ax.set_title("Per-document ROUGE-L")
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(config.FIG_DIR / "rouge_l_distribution.png", dpi=200)
+    print(f"\n[ROUGE] tables -> results/tables, figures -> results/figures")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/entity_consistency.py
+# ============================================================================
+
+"""
+entity_consistency.py
+---------------------
+Step 9 of the pipeline (Dec 12): medical entity preservation and automatic
+factual-consistency checks for the generated summaries.
+
+For every document we run the SciSpaCy BC5CDR model on
+  (a) the model input (source), (b) the reference conclusion, and
+  (c) each system summary,
+and compare the CHEMICAL / DISEASE entities.
+
+Entity matching uses a normalised surface form (lower case, collapsed
+whitespace, surrounding punctuation stripped). An entity counts as "present"
+in a text if its normalised form occurs there as a whole-word string. Using
+the text itself, and not only the NER output, avoids counting an entity as
+missing just because the NER model failed to tag it a second time.
+
+Metrics per document and system
+  entity_support      share of summary entities that occur in the source.
+                      1 - entity_support = rate of NEWLY INTRODUCED entities.
+  source_coverage     share of source entities that occur in the summary.
+  reference_recall    share of reference (conclusion) entities that occur in
+                      the summary: are the clinically key entities kept?
+  unsupported_numbers numbers in the summary that never occur in the source
+                      (dosages, percentages, p-values made up or altered).
+  flagged_sentences   summary sentences that contain an unsupported entity or
+                      number, or whose content words are mostly absent from
+                      the source (< 70% overlap). These are candidates for
+                      UNSUPPORTED MEDICAL CLAIMS and are reviewed manually.
+
+Outputs
+  results/predictions/entities_summarization.jsonl   all entities per text
+  results/tables/entity_consistency_per_doc.csv
+  results/tables/entity_consistency.csv / .md
+  results/tables/entity_consistency_examples.md      concrete error examples
+  results/figures/entity_preservation.png
+
+Usage:
+    python src/entity_consistency.py
+"""
+
+import re
+from typing import List, Set
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import spacy
+
+import config
+from textrank_summarizer import split_sentences
+from utils import read_jsonl, write_jsonl
+
+NUM_RE = re.compile(r"\d+(?:[.,]\d+)?")
+STOP = {"the", "a", "an", "and", "or", "of", "in", "on", "to", "for", "with", "was",
+        "were", "is", "are", "be", "been", "by", "at", "as", "that", "this", "these",
+        "from", "than", "not", "no", "it", "its", "their", "we", "our", "after",
+        "between", "both", "which", "who", "had", "has", "have", "may", "can"}
+
+
+# ---------------------------------------------------------------------------
+# Normalisation and matching helpers
+# ---------------------------------------------------------------------------
+def norm(s: str) -> str:
+    """Lower-case, collapse spaces, strip outer punctuation."""
+    s = re.sub(r"\s+", " ", s.lower()).strip()
+    return s.strip(".,;:()[]{}'\"")
+
+
+def present(entity: str, text_norm: str) -> bool:
+    """Whole-word, case-insensitive occurrence of `entity` in a normalised text."""
+    if not entity:
+        return False
+    return re.search(r"(?<!\w)" + re.escape(entity) + r"(?!\w)", text_norm) is not None
+
+
+def numbers(text: str) -> Set[str]:
+    """Return the set of numbers in `text`."""
+    return {n.replace(",", ".") for n in NUM_RE.findall(text)}
+
+
+def content_words(text: str) -> List[str]:
+    """Return lower-cased non-stopwords longer than 2 characters."""
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOP and len(w) > 2]
+
+
+def extract(nlp, text: str) -> List[dict]:
+    """Return the SciSpaCy entities of `text`."""
+    return [{"text": e.text, "norm": norm(e.text), "type": e.label_.upper()}
+            for e in nlp(text).ents]
+
+
+def safe_ratio(num, den):
+    """Return num / den, or NaN if den is 0."""
+    return num / den if den else np.nan
+
+
+# ---------------------------------------------------------------------------
+def analyse(summary: str, source: str, reference: str, ents: dict) -> dict:
+    """Compare the entities and numbers of a summary with its source."""
+    src_n, sum_n = norm(source), norm(summary)
+    src_set = {e["norm"] for e in ents["source"]}
+    ref_set = {e["norm"] for e in ents["reference"]}
+    sum_set = {e["norm"] for e in ents["summary"]}
+
+    supported = {e for e in sum_set if e in src_set or present(e, src_n)}
+    unsupported = sorted(sum_set - supported)
+    covered_src = {e for e in src_set if present(e, sum_n)}
+    kept_ref = {e for e in ref_set if present(e, sum_n)}
+    missing_ref = sorted(ref_set - kept_ref)
+    new_nums = sorted(numbers(summary) - numbers(source))
+
+    # Sentence-level flags for possibly unsupported claims
+    src_words = set(content_words(source))
+    flagged = []
+    for sent in split_sentences(summary):
+        cw = content_words(sent)
+        overlap = safe_ratio(sum(w in src_words for w in cw), len(cw))
+        reasons = []
+        if any(present(u, norm(sent)) for u in unsupported):
+            reasons.append("unsupported entity")
+        if numbers(sent) - numbers(source):
+            reasons.append("unsupported number")
+        if cw and overlap < 0.7:
+            reasons.append(f"low source overlap ({overlap:.2f})")
+        if reasons:
+            flagged.append({"sentence": sent, "reasons": reasons})
+
+    return {
+        "n_source_entities": len(src_set),
+        "n_reference_entities": len(ref_set),
+        "n_summary_entities": len(sum_set),
+        "entity_support": safe_ratio(len(supported), len(sum_set)),
+        "source_coverage": safe_ratio(len(covered_src), len(src_set)),
+        "reference_recall": safe_ratio(len(kept_ref), len(ref_set)),
+        "n_unsupported_entities": len(unsupported),
+        "unsupported_entities": unsupported,
+        "missing_reference_entities": missing_ref,
+        "n_unsupported_numbers": len(new_nums),
+        "unsupported_numbers": new_nums,
+        "n_flagged_sentences": len(flagged),
+        "flagged_sentences": flagged,
+    }
+
+
+def main() -> None:
+    """Run the entity checks and write the tables and figure."""
+    nlp = spacy.load(config.SCISPACY_MODEL)
+    docs = read_jsonl(config.PUBMED_JSONL)
+    summaries = {s: {r["pmid"]: r["summary"] for r in read_jsonl(config.PRED_DIR / f)}
+                 for s, f in config.SUMMARY_SYSTEMS.items()}
+
+    rows, ent_records = [], []
+    for d in docs:
+        base = {"source": extract(nlp, d["input_text"]),
+                "reference": extract(nlp, d["reference_summary"])}
+        ent_rec = {"pmid": d["pmid"], **base}
+        # Reference itself as a sanity row: how many conclusion entities are
+        # not in the input? (Authors may introduce new terms legitimately.)
+        ref_vs_src = analyse(d["reference_summary"], d["input_text"], d["reference_summary"],
+                             {**base, "summary": base["reference"]})
+        rows.append({"system": "Reference (conclusion)", "pmid": d["pmid"], **ref_vs_src})
+        for system, by_pmid in summaries.items():
+            s = by_pmid[d["pmid"]]
+            ents = {**base, "summary": extract(nlp, s)}
+            ent_rec[system] = ents["summary"]
+            rows.append({"system": system, "pmid": d["pmid"], "summary": s,
+                         **analyse(s, d["input_text"], d["reference_summary"], ents)})
+        ent_records.append(ent_rec)
+
+    write_jsonl(ent_records, config.PRED_DIR / "entities_summarization.jsonl")
+    per_doc = pd.DataFrame(rows)
+    per_doc.to_csv(config.TABLE_DIR / "entity_consistency_per_doc.csv", index=False)
+
+    # --- aggregate -----------------------------------------------------------
+    order = ["Reference (conclusion)"] + list(config.SUMMARY_SYSTEMS)
+    agg = (per_doc.groupby("system")
+           .agg(docs=("pmid", "count"),
+                avg_summary_entities=("n_summary_entities", "mean"),
+                entity_support=("entity_support", "mean"),
+                source_coverage=("source_coverage", "mean"),
+                reference_recall=("reference_recall", "mean"),
+                total_unsupported_entities=("n_unsupported_entities", "sum"),
+                docs_with_unsupported_entity=("n_unsupported_entities", lambda x: int((x > 0).sum())),
+                total_unsupported_numbers=("n_unsupported_numbers", "sum"),
+                docs_with_flagged_sentence=("n_flagged_sentences", lambda x: int((x > 0).sum())))
+           .reindex(order).round(3).reset_index())
+    agg.to_csv(config.TABLE_DIR / "entity_consistency.csv", index=False)
+    with open(config.TABLE_DIR / "entity_consistency.md", "w", encoding="utf-8") as f:
+        f.write(f"# Entity preservation and factual-consistency checks ({len(docs)} docs)\n\n")
+        f.write("entity_support = share of summary entities found in the source; "
+                "source_coverage = share of source entities kept; reference_recall = share "
+                "of conclusion entities kept. The Reference row compares the authors' own "
+                "conclusion with the input, as a point of comparison.\n\n")
+        f.write(agg.to_markdown(index=False))
+        f.write("\n")
+    print(agg.to_string(index=False))
+
+    # --- concrete examples for the error analysis ---------------------------
+    lines = ["# Entity / factual-consistency examples\n"]
+    for system in config.SUMMARY_SYSTEMS:
+        sub = per_doc[per_doc["system"] == system]
+        lines.append(f"## {system}\n")
+        lines.append("### Newly introduced (unsupported) entities\n")
+        ex = sub[sub["n_unsupported_entities"] > 0]
+        lines += [f"- PMID {r.pmid}: {', '.join(r.unsupported_entities)}" for r in ex.itertuples()] or ["- none"]
+        lines.append("\n### Numbers not found in the source\n")
+        ex = sub[sub["n_unsupported_numbers"] > 0]
+        lines += [f"- PMID {r.pmid}: {', '.join(r.unsupported_numbers)}" for r in ex.itertuples()] or ["- none"]
+        lines.append("\n### Flagged sentences (possible unsupported claims)\n")
+        for r in sub[sub["n_flagged_sentences"] > 0].itertuples():
+            for fs in r.flagged_sentences:
+                lines.append(f"- PMID {r.pmid} [{'; '.join(fs['reasons'])}]: \"{fs['sentence']}\"")
+        lines.append("\n### Reference entities most often missing\n")
+        miss = pd.Series([e for lst in sub["missing_reference_entities"] for e in lst]).value_counts()
+        lines += [f"- {e}: {n} docs" for e, n in miss.head(15).items()] or ["- none"]
+        lines.append("")
+    (config.TABLE_DIR / "entity_consistency_examples.md").write_text("\n".join(lines), encoding="utf-8")
+
+    # --- figure --------------------------------------------------------------
+    metrics = ["entity_support", "source_coverage", "reference_recall"]
+    labels = ["Entity support\n(precision vs source)", "Source entity\ncoverage",
+              "Reference (conclusion)\nentity recall"]
+    systems = list(config.SUMMARY_SYSTEMS)
+    fig, ax = plt.subplots(figsize=(8, 4))
+    width = 0.38
+    for i, s in enumerate(systems):
+        vals = [agg.loc[agg["system"] == s, m].iloc[0] for m in metrics]
+        bars = ax.bar(np.arange(len(metrics)) + (i - 0.5) * width, vals, width, label=s)
+        ax.bar_label(bars, fmt="%.2f", fontsize=8, padding=2)
+    ax.set_xticks(range(len(metrics)), labels)
+    ax.set_ylim(0, 1.1)
+    ax.set_ylabel("Mean over documents")
+    ax.set_title("Medical entity preservation in summaries")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(frameon=False)
+    fig.tight_layout()
+    fig.savefig(config.FIG_DIR / "entity_preservation.png", dpi=200)
+    print("[Entities] tables -> results/tables, figure -> results/figures/entity_preservation.png")
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/summary_source_analysis.py
+# ============================================================================
+
+"""
+summary_source_analysis.py
+--------------------------
+Step 11 of the pipeline (Dec 12): where in the abstract does each summary's
+content come from, and are any summaries cut off?
+
+Motivation: the reference summary is the CONCLUSION, which mostly restates
+the RESULTS. A summarizer that copies the BACKGROUND (as news-trained models
+tend to do, because news articles put the key facts first) can reach similar
+ROUGE scores while missing the trial's actual findings.
+
+For each summary we split its word bigrams across the input sections
+(BACKGROUND, OBJECTIVE, METHODS, RESULTS) according to where they occur,
+and report the average share per section. We also count:
+  * summaries that do not end with sentence punctuation (cut off by the
+    abstractive model's maximum output length), and
+  * summaries that start with the first sentence of the input (lead bias).
+
+Outputs
+  results/tables/summary_source_sections.csv / .md
+  results/figures/summary_source_sections.png
+
+Usage:
+    python src/summary_source_analysis.py
+"""
+
+import re
+from collections import Counter
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
+
+import config
+from utils import read_jsonl
+
+SECTION_ORDER = ["BACKGROUND", "OBJECTIVE", "METHODS", "RESULTS", "OTHER"]
+# Map the many PubMed section labels onto five coarse categories
+LABEL_MAP = [
+    ("BACKGROUND", "BACKGROUND"), ("INTRODUCTION", "BACKGROUND"), ("CONTEXT", "BACKGROUND"),
+    ("OBJECTIVE", "OBJECTIVE"), ("AIM", "OBJECTIVE"), ("PURPOSE", "OBJECTIVE"),
+    ("METHOD", "METHODS"), ("DESIGN", "METHODS"), ("PARTICIPANT", "METHODS"),
+    ("PATIENT", "METHODS"), ("SETTING", "METHODS"), ("INTERVENTION", "METHODS"),
+    ("RESULT", "RESULTS"), ("FINDING", "RESULTS"), ("OUTCOME", "RESULTS"),
+]
+
+
+def coarse(label: str) -> str:
+    """Map a PubMed section label to a coarse category."""
+    up = label.upper()
+    for key, cat in LABEL_MAP:
+        if key in up:
+            return cat
+    return "OTHER"
+
+
+def words(s: str):
+    """Return the lower-cased words of `s`."""
+    return re.findall(r"[a-z0-9]+", s.lower())
+
+
+def bigrams(s: str):
+    """Return the word bigrams of `s`."""
+    w = words(s)
+    return list(zip(w, w[1:]))
+
+
+def main() -> None:
+    """Find which input sections each summary draws from."""
+    docs = {d["pmid"]: d for d in read_jsonl(config.PUBMED_JSONL)}
+    rows, per_doc = [], []
+    for system, fname in config.SUMMARY_SYSTEMS.items():
+        share_sum = Counter()
+        cut_off = lead = 0
+        summaries = read_jsonl(config.PRED_DIR / fname)
+        for rec in summaries:
+            d = docs[rec["pmid"]]
+            sb = bigrams(rec["summary"])
+            hits = Counter()
+            for sec in d["input_sections"]:
+                sec_bg = set(bigrams(sec["text"]))
+                hits[coarse(sec["label"])] += sum(b in sec_bg for b in sb)
+            total = sum(hits.values()) or 1
+            shares = {c: hits[c] / total for c in SECTION_ORDER}
+            share_sum.update(shares)
+            is_cut = not rec["summary"].rstrip().endswith((".", "!", "?", ")"))
+            is_lead = words(rec["summary"])[:8] == words(d["input_text"])[:8]
+            cut_off += is_cut
+            lead += is_lead
+            per_doc.append({"system": system, "pmid": rec["pmid"], "cut_off": is_cut,
+                            "starts_with_first_sentence": is_lead,
+                            **{f"share_{c.lower()}": round(shares[c], 3) for c in SECTION_ORDER}})
+        n = len(summaries)
+        rows.append({"system": system,
+                     **{c: round(share_sum[c] / n, 3) for c in SECTION_ORDER},
+                     "cut_off_summaries": f"{cut_off}/{n}",
+                     "starts_with_first_input_sentence": f"{lead}/{n}"})
+
+    res = pd.DataFrame(rows)
+    res.to_csv(config.TABLE_DIR / "summary_source_sections.csv", index=False)
+    pd.DataFrame(per_doc).to_csv(config.TABLE_DIR / "summary_source_sections_per_doc.csv", index=False)
+    with open(config.TABLE_DIR / "summary_source_sections.md", "w", encoding="utf-8") as f:
+        f.write("# Which abstract section does the summary content come from?\n\n")
+        f.write("Values = average share of summary bigrams found in each input section.\n\n")
+        f.write(res.to_markdown(index=False))
+        f.write("\n")
+    print(res.to_string(index=False))
+
+    # Stacked horizontal bar chart
+    fig, ax = plt.subplots(figsize=(8, 2.8))
+    left = [0.0] * len(res)
+    for c in SECTION_ORDER[:-1]:
+        vals = res[c].tolist()
+        bars = ax.barh(res["system"], vals, left=left, label=c.capitalize())
+        ax.bar_label(bars, labels=[f"{v:.0%}" if v >= 0.06 else "" for v in vals],
+                     label_type="center", fontsize=9, color="white")
+        left = [l + v for l, v in zip(left, vals)]
+    ax.set_xlim(0, 1)
+    ax.set_xlabel("Share of summary bigrams taken from each input section")
+    ax.legend(ncol=4, frameon=False, loc="upper center", bbox_to_anchor=(0.5, 1.3))
+    ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(config.FIG_DIR / "summary_source_sections.png", dpi=200)
+
+
+if __name__ == "__main__":
+    main()
+
+
+# ============================================================================
+# FILE: src/manual_eval.py
+# ============================================================================
+
+"""
+manual_eval.py
+--------------
+Step 10 of the pipeline (Dec 12): blind manual evaluation of summaries.
+
+  python src/manual_eval.py prepare
+      Selects N_MANUAL_EVAL documents (seeded random sample) and writes
+        results/manual_eval/manual_eval_packet.md   what the evaluator reads
+        results/manual_eval/manual_eval_sheet.csv   where scores are entered
+        results/manual_eval/blind_key.csv           which system is A / B
+      For each document the TextRank and DistilBART summaries are shown as
+      "Summary A" and "Summary B" in a random order, so the evaluator does not
+      know which system wrote which summary (reduces bias).
+
+  python src/manual_eval.py analyze
+      Reads the completed sheet, un-blinds it with the key and writes
+        results/tables/manual_eval_results.csv / .md
+
+Rubric (also printed in the packet)
+  faithfulness  1-5  5 = every statement supported by the source;
+                     3 = minor imprecision or small unsupported detail;
+                     1 = major fabricated or contradicting claim
+  main_finding  0-2  2 = main result/conclusion conveyed, 1 = partly, 0 = missing
+  unsupported_claim  Y/N  any medical claim not supported by the source
+  omission           Y/N  a key entity/result from the reference conclusion is missing
+  readability   1-5  fluency and coherence
+  notes              free text: describe errors (used in the error analysis)
+"""
+
+import random
+import sys
+
+import pandas as pd
+
+import config
+from utils import read_jsonl
+
+KEY_CSV = config.MANUAL_EVAL_CSV.parent / "blind_key.csv"
+SCORE_COLS = ["faithfulness", "main_finding", "unsupported_claim", "omission", "readability", "notes"]
+
+RUBRIC = """\
+## Rubric
+
+| Field | Scale | Meaning |
+|---|---|---|
+| faithfulness | 1-5 | 5 = every statement supported by the source; 3 = minor imprecision or small unsupported detail; 1 = major fabricated or contradicting claim |
+| main_finding | 0-2 | 2 = main result / conclusion conveyed; 1 = partly; 0 = missing |
+| unsupported_claim | Y/N | the summary states a medical claim the source does not support |
+| omission | Y/N | a key entity or result from the reference conclusion is missing |
+| readability | 1-5 | fluency and coherence |
+| notes | text | describe each error (quote the problematic phrase) |
+
+Judge each summary against the SOURCE text (sections shown below). Use the
+reference conclusion only for `main_finding` and `omission`.
+"""
+
+
+def prepare() -> None:
+    """Write the blind evaluation packet, sheet and key."""
+    docs = read_jsonl(config.PUBMED_JSONL)
+    summaries = {s: {r["pmid"]: r["summary"] for r in read_jsonl(config.PRED_DIR / f)}
+                 for s, f in config.SUMMARY_SYSTEMS.items()}
+    flags = None
+    flag_path = config.TABLE_DIR / "entity_consistency_per_doc.csv"
+    if flag_path.exists():
+        flags = pd.read_csv(flag_path, dtype={"pmid": str})
+
+    rng = random.Random(config.RANDOM_SEED)
+    chosen = sorted(rng.sample(docs, config.N_MANUAL_EVAL), key=lambda d: int(d["pmid"]))
+    systems = list(config.SUMMARY_SYSTEMS)
+
+    sheet, key = [], []
+    lines = ["# Manual evaluation packet (blind)\n",
+             f"{len(chosen)} documents, two summaries each. Fill in "
+             f"`{config.MANUAL_EVAL_CSV.name}` while reading this file.\n", RUBRIC]
+    for n, d in enumerate(chosen, start=1):
+        order = systems[:]
+        rng.shuffle(order)                     # random A/B assignment per document
+        lines.append(f"\n---\n\n## Document {n}: PMID {d['pmid']}\n")
+        lines.append(f"**Title:** {d['title']}\n")
+        lines.append("### Source (model input)\n")
+        for s in d["input_sections"]:
+            lines.append(f"**{s['label']}:** {s['text']}\n")
+        lines.append(f"### Reference conclusion\n\n> {d['reference_summary']}\n")
+        for label, system in zip("AB", order):
+            lines.append(f"### Summary {label}\n\n> {summaries[system][d['pmid']]}\n")
+            if flags is not None:
+                row = flags[(flags["pmid"] == d["pmid"]) & (flags["system"] == system)]
+                if len(row):
+                    r = row.iloc[0]
+                    lines.append(f"*Automatic flags: unsupported entities = {r['unsupported_entities']}; "
+                                 f"numbers not in source = {r['unsupported_numbers']}; "
+                                 f"missing conclusion entities = {r['missing_reference_entities']}*\n")
+            sheet.append({"doc": n, "pmid": d["pmid"], "summary": label, **{c: "" for c in SCORE_COLS}})
+            key.append({"pmid": d["pmid"], "summary": label, "system": system})
+
+    config.MANUAL_EVAL_PACKET.write_text("\n".join(lines), encoding="utf-8")
+    if config.MANUAL_EVAL_CSV.exists():
+        print(f"[Manual] {config.MANUAL_EVAL_CSV.name} already exists; not overwriting your scores.")
+    else:
+        pd.DataFrame(sheet).to_csv(config.MANUAL_EVAL_CSV, index=False)
+    pd.DataFrame(key).to_csv(KEY_CSV, index=False)
+    print(f"[Manual] packet -> {config.MANUAL_EVAL_PACKET.relative_to(config.PROJECT_ROOT)}")
+    print(f"[Manual] sheet  -> {config.MANUAL_EVAL_CSV.relative_to(config.PROJECT_ROOT)}")
+
+
+def analyze() -> None:
+    """Un-blind the filled sheet and summarise the scores."""
+    sheet = pd.read_csv(config.MANUAL_EVAL_CSV, dtype={"pmid": str})
+    key = pd.read_csv(KEY_CSV, dtype={"pmid": str})
+    df = sheet.merge(key, on=["pmid", "summary"])
+    if df["faithfulness"].isna().any():
+        sys.exit(f"[Manual] {int(df['faithfulness'].isna().sum())} rows still have no "
+                 f"faithfulness score. Fill in {config.MANUAL_EVAL_CSV} first.")
+
+    yes = lambda s: s.astype(str).str.strip().str.upper().str.startswith("Y")
+    res = (df.assign(unsupported=yes(df["unsupported_claim"]), omitted=yes(df["omission"]))
+             .groupby("system")
+             .agg(documents=("pmid", "count"),
+                  faithfulness_mean=("faithfulness", "mean"),
+                  main_finding_mean=("main_finding", "mean"),
+                  readability_mean=("readability", "mean"),
+                  docs_with_unsupported_claim=("unsupported", "sum"),
+                  docs_with_omission=("omitted", "sum"))
+             .round(2).reset_index())
+    res.to_csv(config.TABLE_DIR / "manual_eval_results.csv", index=False)
+    with open(config.TABLE_DIR / "manual_eval_results.md", "w", encoding="utf-8") as f:
+        f.write(f"# Manual evaluation ({df['pmid'].nunique()} documents, blind A/B)\n\n")
+
+        f.write(res.to_markdown(index=False))
+        f.write("\n\n## Notes\n\n")
+        for r in df.sort_values(["pmid", "system"]).itertuples():
+            if isinstance(r.notes, str) and r.notes.strip():
+                f.write(f"- PMID {r.pmid} / {r.system}: {r.notes.strip()}\n")
+    print(res.to_string(index=False))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in ("prepare", "analyze"):
+        sys.exit("usage: python src/manual_eval.py prepare|analyze")
+    prepare() if sys.argv[1] == "prepare" else analyze()

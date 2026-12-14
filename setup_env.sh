@@ -1,8 +1,8 @@
 #!/bin/bash
 # ---------------------------------------------------------------------------
 # setup_env.sh
-# One-time environment setup on the UMich Great Lakes cluster.
-# Run from the project root on a LOGIN node:   bash setup_env.sh
+# One-time conda environment setup (Linux/macOS).
+# Run from the project root:   bash setup_env.sh
 # Creates a conda env "biomednlp" with Python 3.11 (spaCy 3.7 needs <= 3.12).
 # ---------------------------------------------------------------------------
 set -eo pipefail
