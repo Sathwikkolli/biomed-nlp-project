@@ -8,7 +8,8 @@ Individual final project for a graduate NLP course.
 |------|----------|
 | Final written report | `report/SathwikKolli_BiomedNLP_Final_Report_12-14-2026.docx` (also `.pdf`) |
 | Presentation slides | `presentation/SathwikKolli_BiomedNLP_Presentation_Slides_12-14-2026.pptx` (also `.pdf`) |
-| Recorded presentation | `SathwikKolli_BiomedNLP_Final_Presentation_12-14-2026.mp4` (submitted on Canvas, not stored in the repository) |
+| Presentation script | `presentation/SathwikKolli_BiomedNLP_Presentation_Script_12-14-2026.md` |
+| Recorded presentation | `presentation/SathwikKolli_BiomedNLP_Final_Presentation_12-14-2026.mp4` (in the Canvas ZIP; not on GitHub because of its size) |
 | Source code | `src/` (all files also combined in `SathwikKolli_BiomedNLP_Final_Code_12-14-2026.txt`) |
 | Data and access links | `data/`, the Datasets section below |
 | Results, tables, figures, error analysis | `results/` |
